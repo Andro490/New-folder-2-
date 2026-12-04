@@ -12,6 +12,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { fetchLeaderboard } from '../services/serverApi';
+import { getActiveUser } from '../utils/activeUser';
 
 const { width } = Dimensions.get('window');
 
@@ -211,8 +212,14 @@ export default function LeaderboardScreen() {
   const router = useRouter();
   const { theme, isDark } = useTheme();
   const { t } = useLanguage();
-  const myUid = auth.currentUser?.uid;
+  const [myUid, setMyUid] = useState<string | undefined>(auth.currentUser?.uid);
   const [players, setPlayers] = useState<PlayerEntry[]>([]);
+
+  useEffect(() => {
+    getActiveUser().then((user) => {
+      if (user?.uid) setMyUid(user.uid);
+    });
+  }, []);
   const [loading, setLoading] = useState(true);
   const [period, setPeriod] = useState<Period>('weekly');
   const [key, setKey] = useState(0); // forces re-mount of list on tab change

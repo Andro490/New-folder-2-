@@ -14,6 +14,7 @@ import { getMatchResult, getAiMaxBid } from "../utils/gemini";
 import { Ionicons } from '@expo/vector-icons';
 import WildcardScreen from "../components/WildcardScreen";
 import { updateUserProfile } from "../services/serverApi";
+import { getActiveUser } from "../utils/activeUser";
 
 const { width, height } = Dimensions.get("window");
 
@@ -551,9 +552,19 @@ export default function OnlineAuction() {
   const isClassic = mode === "3";
   const isBot = params.bot === "true";
   const botName = (params.botName as string) || "AhmedFUT99";
-  const uid = auth.currentUser?.uid!;
-  const myUsername = auth.currentUser?.displayName || "لاعب";
+  const [uid, setUid] = useState<string>((params.uid as string) || auth.currentUser?.uid || "");
+  const [myUsername, setMyUsername] = useState<string>((params.username as string) || auth.currentUser?.displayName || "لاعب");
   const BOT_UID = "bot_opponent";
+
+  useEffect(() => {
+    if (uid && myUsername !== "لاعب") return;
+    getActiveUser().then((user) => {
+      if (user?.uid) {
+        if (!uid) setUid(user.uid);
+        if (user.username) setMyUsername(user.username);
+      }
+    });
+  }, []);
 
   // ── Record online match result in Firebase & Backend ────────────────
   const statsRecordedRef = useRef(false);
@@ -681,7 +692,7 @@ export default function OnlineAuction() {
   }, [isMyTurn]);
 
   useEffect(() => {
-    if (isBot || !roomRef.current) return;
+    if (isBot || !roomRef.current || !uid) return;
     const unsub = onValue(roomRef.current, (snap) => {
       const data = snap.val();
       if (!data) return;
@@ -737,10 +748,12 @@ export default function OnlineAuction() {
       if (data.status === "finished") setGameOver(true);
     });
     return () => unsub();
-  }, []);
+  }, [isBot, uid]);
 
+  const botInitRef = useRef(false);
   useEffect(() => {
-    if (!isBot) return;
+    if (!isBot || !uid || botInitRef.current) return;
+    botInitRef.current = true;
     const seed = Math.floor(Math.random() * 999999);
     const leagueId = (params.league as string) || 'all';
     const { list, formation: f, backupPlayers } = buildGameData(seed, isClassic, leagueId);
@@ -752,10 +765,10 @@ export default function OnlineAuction() {
     setWhoseTurn(uid);
     setLastRaiser(null);
     botBudgetRef.current = BUDGET_TOTAL;
-  }, [isBot]);
+  }, [isBot, uid]);
 
   useEffect(() => {
-    if (isBot || myRole !== "player1" || !roomData || roomData.game) return;
+    if (isBot || myRole !== "player1" || !roomData || roomData.game || !uid) return;
     const seed = roomData.seed ?? 42;
     const leagueId = (params.league as string) || 'all';
     const { list, formation: f, backupPlayers } = buildGameData(seed, isClassic, leagueId);
@@ -1107,7 +1120,7 @@ export default function OnlineAuction() {
     }
   }
 
-  if (!currentPlayer || players.length === 0 || formation.length === 0) {
+  if (!uid || !currentPlayer || players.length === 0 || formation.length === 0) {
     return (
       <View style={{ flex: 1, backgroundColor: "#050B20", justifyContent: "center", alignItems: "center" }}>
         <Animated.Text style={{ color: "#facc15", fontSize: 38, opacity: aiDotAnim }}>⚽</Animated.Text>

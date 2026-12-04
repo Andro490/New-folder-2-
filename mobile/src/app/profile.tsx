@@ -11,7 +11,8 @@ import { ref as storageRef, uploadString, getDownloadURL } from 'firebase/storag
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
-import { getLocalUser, fetchUserProfile, updateUserProfile, clearAuthSession } from '../services/serverApi';
+import { fetchUserProfile, updateUserProfile } from '../services/serverApi';
+import { getActiveUser, logoutAllSessions } from '../utils/activeUser';
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -20,6 +21,7 @@ export default function ProfileScreen() {
   const user = auth.currentUser;
   
   const [username, setUsername] = useState('');
+  const [email, setEmail] = useState(user?.email || '');
   const [phone, setPhone] = useState('');
   const [stats, setStats] = useState({ matches: 0, wins: 0, losses: 0, draws: 0, coins: 0 });
   const [loading, setLoading] = useState(true);
@@ -28,7 +30,7 @@ export default function ProfileScreen() {
   const [photoURL, setPhotoURL] = useState(user?.photoURL || null);
 
   // Admin Winners Archive State
-  const isAdmin = user?.email?.toLowerCase() === 'emelnasr@gmail.com';
+  const isAdmin = (email || user?.email)?.toLowerCase() === 'emelnasr@gmail.com';
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [archiveData, setArchiveData] = useState<any[]>([]);
   const [monthlyArchiveData, setMonthlyArchiveData] = useState<any[]>([]);
@@ -40,16 +42,20 @@ export default function ProfileScreen() {
 
   useEffect(() => {
     const loadProfile = async () => {
-      const local = await getLocalUser();
+      const local = await getActiveUser();
       if (local) {
+        const w = local.stats?.wins || 0;
+        const l = local.stats?.losses || 0;
+        const d = local.stats?.draws || 0;
         setUsername(local.username || 'لاعب');
+        setEmail(local.email || '');
         setPhone(local.phone || '');
         setPhotoURL(local.photoURL || null);
         setStats({
-          matches: (local.stats?.wins || 0) + (local.stats?.losses || 0),
-          wins: local.stats?.wins || 0,
-          losses: local.stats?.losses || 0,
-          draws: 0,
+          matches: w + l + d,
+          wins: w,
+          losses: l,
+          draws: d,
           coins: local.coins || 0,
         });
       }
@@ -58,14 +64,18 @@ export default function ProfileScreen() {
       try {
         const fresh = await fetchUserProfile();
         if (fresh) {
+          const w = fresh.stats?.wins || 0;
+          const l = fresh.stats?.losses || 0;
+          const d = fresh.stats?.draws || 0;
           setUsername(fresh.username || 'لاعب');
+          if (fresh.email) setEmail(fresh.email);
           setPhone(fresh.phone || '');
           setPhotoURL(fresh.photoURL || null);
           setStats({
-            matches: (fresh.stats?.wins || 0) + (fresh.stats?.losses || 0),
-            wins: fresh.stats?.wins || 0,
-            losses: fresh.stats?.losses || 0,
-            draws: 0,
+            matches: w + l + d,
+            wins: w,
+            losses: l,
+            draws: d,
             coins: fresh.coins || 0,
           });
         }
@@ -267,8 +277,8 @@ export default function ProfileScreen() {
   const handleSignOut = () => {
     Alert.alert(t('signOutTitle'), t('signOutConfirm'), [
       { text: t('cancel'), style: 'cancel' },
-      { text: t('signOutBtn'), style: 'destructive', onPress: () => {
-          signOut(auth);
+      { text: t('signOutBtn'), style: 'destructive', onPress: async () => {
+          await logoutAllSessions();
           router.replace('/auth' as any);
       }},
     ]);
@@ -305,7 +315,7 @@ export default function ProfileScreen() {
             <Text style={{fontSize: 12}}>📷</Text>
           </View>
         </TouchableOpacity>
-        <Text style={[styles.emailText, { color: theme.textSecondary }]}>{user?.email}</Text>
+        <Text style={[styles.emailText, { color: theme.textSecondary }]}>{email}</Text>
 
         {/* Name Section */}
         <View style={styles.inputContainer}>

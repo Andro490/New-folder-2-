@@ -5,17 +5,20 @@ import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { auth } from '../firebase';
-import { signOut, deleteUser } from 'firebase/auth';
+import { deleteUser } from 'firebase/auth';
 import { getMusicMuted, setMusicMuted, getMusicVolume, setMusicVolume } from '../hooks/useSound';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { Ionicons } from '@expo/vector-icons';
+import { getActiveUser, logoutAllSessions } from '../utils/activeUser';
 
 export default function SettingsScreen() {
   const router = useRouter();
   const user = auth.currentUser;
   const { isDark, toggleTheme, theme } = useTheme();
   const { lang, t, toggleLanguage } = useLanguage();
+  const [accountName, setAccountName] = useState(user?.displayName || 'لاعب');
+  const [accountEmail, setAccountEmail] = useState(user?.email || '');
 
   // Dark mode toggle animation
   const thumbPos = useRef(new Animated.Value(isDark ? 1 : 0)).current;
@@ -57,6 +60,12 @@ export default function SettingsScreen() {
     });
     AsyncStorage.getItem('sfxEnabled').then(val => {
        if (val !== null) setSfxEnabled(val === 'true');
+    });
+    getActiveUser().then(active => {
+      if (active) {
+        setAccountName(active.username || 'لاعب');
+        setAccountEmail(active.email || '');
+      }
     });
   }, []);
 
@@ -103,7 +112,7 @@ export default function SettingsScreen() {
     Alert.alert(t('signOutTitle') || 'تسجيل الخروج', t('signOutConfirm') || 'هل أنت متأكد أنك تريد تسجيل الخروج؟', [
       { text: t('cancel') || 'إلغاء', style: 'cancel' },
       { text: t('logout') || 'تسجيل الخروج', style: 'destructive', onPress: async () => {
-          await signOut(auth);
+          await logoutAllSessions();
           router.replace('/auth' as any);
       }},
     ]);
@@ -126,13 +135,14 @@ export default function SettingsScreen() {
             try {
               if (user) {
                 await deleteUser(user);
-                router.replace('/auth' as any);
               }
+              await logoutAllSessions();
+              router.replace('/auth' as any);
             } catch (error: any) {
               console.error('Delete account error:', error);
               if (error?.code === 'auth/requires-recent-login') {
                 Alert.alert('تنبيه', 'يجب تسجيل الدخول مجدداً لحذف الحساب لأسباب أمنية.');
-                await signOut(auth);
+                await logoutAllSessions();
                 router.replace('/auth' as any);
               } else {
                 Alert.alert('خطأ', 'تعذر حذف الحساب. يرجى تسجيل الدخول مجدداً والمحاولة.');
@@ -174,11 +184,11 @@ export default function SettingsScreen() {
         <View style={styles.card}>
           <View style={styles.accountHeader}>
             <View style={styles.accountInfo}>
-              <Text style={styles.accountName}>{user?.displayName || 'لاعب'}</Text>
-              <Text style={styles.accountEmail}>{user?.email || ''}</Text>
+              <Text style={styles.accountName}>{accountName}</Text>
+              <Text style={styles.accountEmail}>{accountEmail}</Text>
             </View>
             <View style={styles.avatar}>
-              <Text style={styles.avatarText}>{user?.displayName?.[0]?.toUpperCase() || 'م'}</Text>
+              <Text style={styles.avatarText}>{accountName?.[0]?.toUpperCase() || 'م'}</Text>
             </View>
           </View>
 

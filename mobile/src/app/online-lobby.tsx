@@ -2,8 +2,9 @@ import React, { useState, useEffect, useRef } from "react";
 import { View, Text, StyleSheet, TouchableOpacity, Animated, Dimensions, ActivityIndicator } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { auth, database } from "../firebase";
-import { ref, onValue, set, update, remove, onDisconnect } from "firebase/database";
+import { database } from "../firebase";
+import { ref, get, onValue, set, remove, onDisconnect } from "firebase/database";
+import { getActiveUser, ActiveUser } from "../utils/activeUser";
 
 const { width } = Dimensions.get("window");
 const WAIT_SECONDS = 30; // 30 seconds for test
@@ -15,12 +16,11 @@ export default function OnlineLobby() {
   const mode = params.mode || "3";
   const card = params.card || "3";
   const league = params.league || "all";
-  const uid = auth.currentUser?.uid;
-  const username = auth.currentUser?.displayName || "لاعب";
 
   const [status, setStatus] = useState<"searching" | "found" | "bot_found" | "error">("searching");
   const [countdown, setCountdown] = useState(WAIT_SECONDS);
   const [botName, setBotName] = useState("");
+  const [userReady, setUserReady] = useState(false);
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const foundAnim = useRef(new Animated.Value(0)).current;
@@ -28,12 +28,18 @@ export default function OnlineLobby() {
   const queueRef = useRef<any>(null);
   const matchedRef = useRef(false);
   const roomId = useRef("");
+  const activeUserRef = useRef<ActiveUser | null>(null);
+
+  const buildAuctionRoute = (paramsObj: Record<string, string>) => {
+    const query = Object.entries(paramsObj)
+      .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+      .join("&");
+    return `/online-auction?${query}` as any;
+  };
 
   useEffect(() => {
-    if (!uid) {
-      setStatus("error");
-      return;
-    }
+    let isMounted = true;
+    let unsubRooms: (() => void) | undefined;
 
     Animated.loop(
       Animated.sequence([
@@ -43,32 +49,44 @@ export default function OnlineLobby() {
     ).start();
 
     const doMatchmaking = async () => {
+      const user = await getActiveUser();
+      if (!isMounted) return;
+
+      if (!user?.uid) {
+        setStatus("error");
+        return;
+      }
+
+      const uid = user.uid;
+      const username = user.username || "لاعب";
+      activeUserRef.current = user;
+      setUserReady(true);
+
       matchedRef.current = false;
       const waitingRef = ref(database, "matchmaking/waiting");
-      let foundOpponent = false;
 
-      const unsubWaiting = onValue(waitingRef, (snap) => {
-        if (matchedRef.current) return;
+      try {
+        const snap = await get(waitingRef);
+        if (!isMounted || matchedRef.current) return;
+
         const waitingPlayers = snap.val();
-        
         if (waitingPlayers) {
-          const oppUid = Object.keys(waitingPlayers).find(k => 
-            k !== uid && 
-            waitingPlayers[k].mode === mode && 
-            waitingPlayers[k].card === card && 
+          const oppUid = Object.keys(waitingPlayers).find(k =>
+            k !== uid &&
+            waitingPlayers[k].mode === mode &&
+            waitingPlayers[k].card === card &&
             waitingPlayers[k].league === league
           );
+
           if (oppUid) {
-            foundOpponent = true;
             matchedRef.current = true;
-            unsubWaiting();
-            remove(ref(database, `matchmaking/waiting/${oppUid}`));
-            
-            const rId = `room_${Date.now()}_${Math.floor(Math.random()*1000)}`;
+            await remove(ref(database, `matchmaking/waiting/${oppUid}`));
+
+            const rId = `room_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
             roomId.current = rId;
             const newRoomRef = ref(database, `rooms/${rId}`);
-            
-            set(newRoomRef, {
+
+            await set(newRoomRef, {
               status: "ready",
               mode: mode,
               createdAt: Date.now(),
@@ -79,18 +97,27 @@ export default function OnlineLobby() {
                 [uid]: { username, role: 'player1' },
                 [oppUid]: { username: waitingPlayers[oppUid].username, role: 'player2' },
               }
-            }).then(() => {
-              setStatus("found");
-              Animated.spring(foundAnim, { toValue: 1, friction: 5, useNativeDriver: true }).start();
-              setTimeout(() => {
-                router.replace(`/online-auction?roomId=${rId}&role=player1&mode=${mode}&league=${league}` as any);
-              }, 1800);
             });
+
+            if (!isMounted) return;
+            setStatus("found");
+            Animated.spring(foundAnim, { toValue: 1, friction: 5, useNativeDriver: true }).start();
+            setTimeout(() => {
+              router.replace(buildAuctionRoute({
+                roomId: rId,
+                role: "player1",
+                mode: String(mode),
+                league: String(league),
+                card: String(card),
+                uid,
+                username,
+              }));
+            }, 1800);
+            return;
           }
         }
-      }, { onlyOnce: true });
 
-      if (!foundOpponent) {
+        if (!isMounted || matchedRef.current) return;
         queueRef.current = ref(database, `matchmaking/waiting/${uid}`);
         onDisconnect(queueRef.current).remove(); // ⬅️ THIS PREVENTS GHOSTS!
         set(queueRef.current, {
@@ -102,9 +129,8 @@ export default function OnlineLobby() {
         });
 
         const roomsRef = ref(database, "rooms");
-        let unsubRooms: () => void;
-        unsubRooms = onValue(roomsRef, (snap) => {
-          const rooms = snap.val();
+        unsubRooms = onValue(roomsRef, (roomSnap) => {
+          const rooms = roomSnap.val();
           if (!rooms) return;
           for (const [rId, rData] of Object.entries(rooms) as [string, any][]) {
             const age = Date.now() - ((rData as any).createdAt || 0);
@@ -116,16 +142,23 @@ export default function OnlineLobby() {
 
             if ((rData as any).status === "ready" && (rData as any).players?.[uid]) {
               if (!matchedRef.current) {
-                // If they are rejoining, we read their exact assigned role!
                 const myAssignedRole = (rData as any).players?.[uid]?.role || ((rData as any).hostUid === uid ? 'player1' : 'player2');
-                
+
                 matchedRef.current = true;
                 roomId.current = rId;
                 if (queueRef.current) remove(queueRef.current);
                 setStatus("found");
                 Animated.spring(foundAnim, { toValue: 1, friction: 5, useNativeDriver: true }).start();
                 setTimeout(() => {
-                  router.replace(`/online-auction?roomId=${rId}&role=${myAssignedRole}&mode=${mode}&league=${league}&card=${card}` as any);
+                  router.replace(buildAuctionRoute({
+                    roomId: rId,
+                    role: myAssignedRole,
+                    mode: String(mode),
+                    league: String(league),
+                    card: String(card),
+                    uid,
+                    username,
+                  }));
                 }, 1800);
                 if (unsubRooms) unsubRooms();
               }
@@ -133,37 +166,58 @@ export default function OnlineLobby() {
             }
           }
         });
+      } catch (err) {
+        console.log("Matchmaking error:", err);
+        if (isMounted) setStatus("error");
       }
     };
 
     doMatchmaking();
 
     return () => {
+      isMounted = false;
       matchedRef.current = true;
+      if (unsubRooms) unsubRooms();
       if (queueRef.current) remove(queueRef.current);
     };
   }, []);
 
   useEffect(() => {
-    if (status !== "searching") return;
+    if (status !== "searching" || !userReady) return;
     if (countdown <= 0) {
       matchedRef.current = true;
       if (queueRef.current) remove(queueRef.current);
-      
+
+      const user = activeUserRef.current;
+      if (!user?.uid) {
+        setStatus("error");
+        return;
+      }
+
       const bName = AI_NAMES[Math.floor(Math.random() * AI_NAMES.length)];
       setBotName(bName);
       setStatus("bot_found");
-      
+
       Animated.spring(foundAnim, { toValue: 1, friction: 5, useNativeDriver: true }).start();
-      
+
       setTimeout(() => {
-        router.replace(`/online-auction?roomId=bot_room&role=player1&mode=${mode}&bot=true&botName=${bName}&league=${league}&card=${card}` as any);
+        router.replace(buildAuctionRoute({
+          roomId: "bot_room",
+          role: "player1",
+          mode: String(mode),
+          bot: "true",
+          botName: bName,
+          league: String(league),
+          card: String(card),
+          uid: user.uid,
+          username: user.username || "لاعب",
+        }));
       }, 1800);
       return;
     }
     const timer = setTimeout(() => setCountdown(c => c - 1), 1000);
     return () => clearTimeout(timer);
-  }, [countdown, status]);
+  }, [countdown, status, userReady]);
 
   const handleCancel = () => {
     matchedRef.current = true;
@@ -218,7 +272,13 @@ export default function OnlineLobby() {
           <Text style={{ fontSize: 60 }}>❌</Text>
           <Text style={styles.title}>حدث خطأ</Text>
           <Text style={styles.subtitle}>تأكد من تسجيل الدخول وحاول مرة أخرى</Text>
-          <TouchableOpacity style={styles.cancelBtn} onPress={() => router.back()}>
+          <TouchableOpacity
+            style={[styles.cancelBtn, { borderColor: "rgba(34,197,94,0.6)", backgroundColor: "rgba(34,197,94,0.18)", marginTop: 28 }]}
+            onPress={() => router.replace("/auth" as any)}
+          >
+            <Text style={[styles.cancelText, { color: "#22c55e" }]}>تسجيل الدخول</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.cancelBtn, { marginTop: 14 }]} onPress={() => router.back()}>
             <Text style={styles.cancelText}>رجوع</Text>
           </TouchableOpacity>
         </View>
